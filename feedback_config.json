@@ -1,0 +1,9 @@
+{
+  "_about": "Numbers for the feedback rule (confirmed 2026-12-01). The adjustment is computed at scoring time from the events table; node weights are never changed by feedback.",
+  "like": 0.10,
+  "dismiss": 0.05,
+  "read": 0.0,
+  "max_adjustment": 1.0,
+  "generic_term_share": 0.20,
+  "author_positions": ["first", "last"]
+}

@@ -65,8 +65,10 @@ EXCLUDED_AUTHORS = {
     # ORCID records on 2026-12-01 (they belong to Murat Bilgel and Johannes Levin).
     "A5109446003": "Yang An: carries Murat Bilgel's ORCID 0000-0001-5042-7422",
     "A5114002779": "Chengjie Xiong: carries Johannes Levin's ORCID 0000-0001-5092-4306",
-    # Members of the owner's own lab (Carlos Cruchaga's); the user said on
-    # 2026-12-01 that they need not be included.
+}
+# Members of the owner's own lab (Carlos Cruchaga's); the user said on
+# 2026-12-01 that they need not be included as authors in the graph.
+LAB_MEMBERS = {
     "A5106509296": "Menghan Liu: lab member",
     "A5048102822": "Muhammad Ali: lab member",
     "A5022603758": "Daniel Western: lab member",
@@ -76,6 +78,8 @@ EXCLUDED_AUTHORS = {
     "A5056894334": "John Budde: lab member",
     "A5027569922": "Yike Chen: lab member",
 }
+EXCLUDED_AUTHORS.update(LAB_MEMBERS)
+LAB_HEAD = "A5040490170"  # Carlos Cruchaga; kept in the graph as an author
 TIER_C_FROM = "2023-01-01"
 
 COEF = {"A": 1.0, "B": 0.6, "C": 0.35}

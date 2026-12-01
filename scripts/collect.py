@@ -1,0 +1,231 @@
+"""Collect new candidate papers for the preference graph to score.
+
+Feeds (all from OpenAlex, limited to a publication-date window):
+  cites_mine    papers citing one of the owner's papers (Tier A)
+  cites_refs    papers citing a reference that at least MIN_REF_CITES of the owner's papers cite
+  followed      papers by the followed authors
+  top_authors   papers by seed authors with weight >= AUTHOR_MIN_WEIGHT
+  top_topics    papers whose primary topic is one of the TOP_TOPICS highest-weighted topics
+
+Usage:
+  python scripts/collect.py              last 30 days
+  python scripts/collect.py --days 7
+
+This is a dry run by design: it reads the database, never writes to it. The
+deduplicated candidates are saved to cache/collect_candidates.json for the
+scoring step. Papers already in the graph or in `seen` are dropped.
+"""
+import argparse
+import json
+import os
+import sqlite3
+import sys
+from collections import Counter
+from datetime import date, timedelta
+
+import seed
+from seed import CACHE_DIR, DB_PATH, SKIP_TYPES, WORK_FIELDS, api_get, slim
+
+MIN_REF_CITES = 2        # a reference counts if this many of the owner's papers cite it
+AUTHOR_MIN_WEIGHT = 2.0
+TOP_TOPICS = 8
+ID_BATCH = 50
+
+# Searches run by hand through the arxiv and pubmed MCP servers for the same
+# window; this script does not call arXiv or PubMed itself. Their results are
+# read from cache files and looked up in OpenAlex:
+#   collect_arxiv_search.json   {"papers": [{"id", "title", "categories", "published", "queries"}]}
+#   collect_pubmed_search.json  {"pmids": [...]}
+ARXIV_QUERIES = {
+    "Q1": 'abs:proteomics OR abs:Alzheimer OR abs:neurodegenerative OR abs:"protein biomarkers"',
+    "Q2": "(cat:q-bio.QM OR cat:q-bio.BM OR cat:q-bio.GN) AND (cat:cs.LG OR cat:cs.AI)",
+    "Q3": 'abs:"foundation model" AND (abs:protein OR abs:omics OR abs:biomedical OR abs:clinical)',
+}
+PUBMED_QUERIES = {
+    "P1": "(Alzheimer*[tiab] OR neurodegenerat*[tiab] OR dementia[tiab]) AND "
+          "(proteomic*[tiab] OR proteome[tiab])",
+}
+
+
+def read_graph():
+    conn = sqlite3.connect(f"file:{DB_PATH.as_posix()}?mode=ro", uri=True)
+    q = lambda sql, *a: conn.execute(sql, a).fetchall()
+    g = {
+        "tier_a": [r[0] for r in q("SELECT external_id FROM nodes WHERE source = 'tier_A'")],
+        "refs": [r[0] for r in q(
+            "SELECT n.external_id FROM edges e JOIN nodes n ON n.id = e.dst "
+            "WHERE e.relation = 'cites' GROUP BY n.id HAVING COUNT(*) >= ?", MIN_REF_CITES)],
+        "followed": [r[0] for r in q(
+            "SELECT external_id FROM nodes WHERE type = 'author' AND source = 'follow'")],
+        "top_authors": [r[0] for r in q(
+            "SELECT external_id FROM nodes WHERE type = 'author' AND source = 'seed' "
+            "AND weight >= ? ORDER BY weight DESC", AUTHOR_MIN_WEIGHT)],
+        "top_topics": q("SELECT external_id, label, weight FROM nodes WHERE type = 'topic' "
+                        "ORDER BY weight DESC, label LIMIT ?", TOP_TOPICS),
+        "known_works": {r[0] for r in q("SELECT external_id FROM nodes WHERE type = 'paper'")}
+                       | {r[0] for r in q("SELECT paper_id FROM seen")},
+        "known_alt": {(r[0], r[1]) for r in q(
+            "SELECT scheme, value FROM node_ids WHERE scheme IN ('doi', 'pmid', 'arxiv')")},
+    }
+    conn.close()
+    return g
+
+
+def fetch_feed(filters, window=None):
+    """Return (total matching, every matching paper) across the filter batches."""
+    total, works = 0, {}
+    for flt in filters:
+        cursor = "*"
+        first = True
+        while cursor:
+            d = api_get("/works", filter=f"{flt},{window}" if window else flt,
+                        sort="publication_date:desc",
+                        select=WORK_FIELDS, cursor=cursor, **{"per-page": 200})
+            if first:
+                total += d["meta"]["count"]
+                first = False
+            for w in d["results"]:
+                works[seed.short(w["id"])] = w
+            cursor = d["meta"].get("next_cursor") if d["results"] else None
+    return total, [slim(w) for w in works.values()]
+
+
+def add_abstracts(candidates):
+    """Attach abstracts to the candidates that have an arXiv ID (the methods list).
+
+    OpenAlex stores an abstract as word -> positions. Papers OpenAlex has no
+    abstract for are filled from collect_arxiv_abstracts.json ({arxiv_id: text}),
+    which is populated by hand through the arxiv MCP.
+    """
+    wanted = [c for c in candidates if c["arxiv"] and not c.get("abstract")]
+    ids = [c["id"] for c in wanted if c["id"].startswith("W")]
+    text = {}
+    for w in seed.by_ids("/works", ids, "id,abstract_inverted_index"):
+        index = w.get("abstract_inverted_index") or {}
+        words = sorted((pos, word) for word, positions in index.items() for pos in positions)
+        text[seed.short(w["id"])] = " ".join(word for _, word in words)
+    from_arxiv = read_cache("collect_arxiv_abstracts.json", {})
+    for c in wanted:
+        c["abstract"] = text.get(c["id"]) or from_arxiv.get(c["arxiv"]) or ""
+    have = [c for c in candidates if c["arxiv"]]
+    missing = sorted(c["arxiv"] for c in have if not c.get("abstract"))
+    print(f"abstracts: {len(have) - len(missing)} of {len(have)} arXiv candidates have one")
+    (CACHE_DIR / "collect_arxiv_abstracts_missing.json").write_text(json.dumps(missing),
+                                                                    encoding="utf-8")
+    return missing
+
+
+def read_cache(name, default):
+    path = CACHE_DIR / name
+    return json.loads(path.read_text(encoding="utf-8")) if path.exists() else default
+
+
+def batches(prefix, ids):
+    ids = sorted(ids)
+    return [f"{prefix}:{'|'.join(ids[i:i + ID_BATCH])}" for i in range(0, len(ids), ID_BATCH)]
+
+
+def main():
+    ap = argparse.ArgumentParser(description=__doc__.split("\n")[0])
+    ap.add_argument("--days", type=int, default=30, help="publication-date window (default 30)")
+    ap.add_argument("--abstracts-only", action="store_true",
+                    help="only add missing abstracts to the saved candidate list")
+    args = ap.parse_args()
+    seed.API_KEY = os.environ.get("OPENALEX_API_KEY") or sys.exit("OPENALEX_API_KEY is not set")
+    sys.stdout.reconfigure(encoding="utf-8")
+    if args.abstracts_only:
+        path = CACHE_DIR / "collect_candidates.json"
+        data = json.loads(path.read_text(encoding="utf-8"))
+        add_abstracts(data["candidates"])
+        path.write_text(json.dumps(data, ensure_ascii=False), encoding="utf-8")
+        return
+
+    today = date.today()
+    start = today - timedelta(days=args.days)
+    window = f"from_publication_date:{start},to_publication_date:{today}"
+    g = read_graph()
+    feeds = {
+        "cites_mine": batches("cites", g["tier_a"]),
+        "cites_refs": batches("cites", g["refs"]),
+        "followed": batches("author.id", g["followed"]),
+        "top_authors": batches("author.id", g["top_authors"]),
+        "top_topics": batches("primary_topic.id", [t[0] for t in g["top_topics"]]),
+    }
+    print(f"window: {start} to {today} ({args.days} days)")
+    print(f"sources: {len(g['tier_a'])} of your papers, {len(g['refs'])} shared references, "
+          f"{len(g['followed'])} followed authors, {len(g['top_authors'])} top authors, "
+          f"{len(g['top_topics'])} top topics")
+    for ext, label, weight in g["top_topics"]:
+        print(f"   topic {weight:.3f}  {label}")
+
+    arxiv_hits = {p["id"]: p for p in read_cache("collect_arxiv_search.json", {}).get("papers", [])}
+    pmid_hits = read_cache("collect_pubmed_search.json", {}).get("pmids", [])
+    arxiv_cats = read_cache("arxiv_cache.json", {})
+    arxiv_cats.update({i: p["categories"] for i, p in arxiv_hits.items()})
+
+    fetched = {name: fetch_feed(filters, window) if filters else (0, [])
+               for name, filters in feeds.items()}
+    # MCP search results: take OpenAlex's record where it has one
+    _, ax_works = fetch_feed(batches("doi", [f"10.48550/arxiv.{i}" for i in arxiv_hits]))
+    found = {w["arxiv"] for w in ax_works}
+    for i, p in arxiv_hits.items():
+        if i not in found:  # not in OpenAlex yet: keep what arXiv gave us
+            ax_works.append({"id": f"arxiv:{i}", "title": p["title"], "type": "preprint",
+                             "date": p["published"], "doi": f"10.48550/arxiv.{i}", "pmid": None,
+                             "arxiv": i, "refs": [], "topics": [], "keywords": [], "mesh": [],
+                             "authors": [], "journal": None})
+    fetched["arxiv_search"] = (len(arxiv_hits), ax_works)
+    _, pm_works = fetch_feed(batches("pmid", pmid_hits))
+    fetched["pubmed_search"] = (len(pmid_hits), pm_works)
+    print(f"arXiv search: {len(arxiv_hits)} papers, {len(found & set(arxiv_hits))} already in OpenAlex; "
+          f"PubMed search: {len(pmid_hits)} papers, {len(pm_works)} found in OpenAlex")
+
+    candidates, rows = {}, []
+    for name, (total, works) in fetched.items():
+        kept = 0
+        for w in works:
+            if w["type"] in SKIP_TYPES or w["id"] in g["known_works"]:
+                continue
+            if any((s, w[s]) in g["known_alt"] for s in ("doi", "pmid", "arxiv") if w[s]):
+                continue
+            kept += 1
+            c = candidates.setdefault(w["id"], dict(w, feeds=[]))
+            c["feeds"].append(name)
+            c["arxiv_categories"] = arxiv_cats.get(w["arxiv"], []) if w["arxiv"] else []
+        rows.append((name, total, len(works), kept))
+
+    print(f"\n{'feed':14} {'matching':>9} {'fetched':>8} {'new':>6} {'only here':>10}")
+    for name, total, n_fetched, kept in rows:
+        only = sum(1 for c in candidates.values() if c["feeds"] == [name])
+        print(f"{name:14} {total:>9,} {n_fetched:>8,} {kept:>6,} {only:>10,}")
+    print(f"\nunique new candidates: {len(candidates):,}")
+    by_n = Counter(len(c["feeds"]) for c in candidates.values())
+    print("found by N feeds: " + ", ".join(f"{n} feed(s): {by_n[n]:,}" for n in sorted(by_n)))
+    with_arxiv = sum(1 for c in candidates.values() if c["arxiv"])
+    with_pmid = sum(1 for c in candidates.values() if c["pmid"])
+    print(f"with an arXiv ID: {with_arxiv:,}   with a PMID: {with_pmid:,}")
+    print("types: " + ", ".join(f"{t} {n}" for t, n in
+                                Counter(c["type"] for c in candidates.values()).most_common(6)))
+    dates = sorted(c["date"] for c in candidates.values() if c["date"])
+    if dates:
+        print(f"publication dates: {dates[0]} to {dates[-1]}")
+
+    multi = sorted((c for c in candidates.values() if len(c["feeds"]) >= 2),
+                   key=lambda c: (-len(c["feeds"]), c["date"] or ""), reverse=False)
+    print("\ncandidates found by the most feeds (up to 15):")
+    for c in multi[:15]:
+        where = (c["journal"] or [None, "arXiv" if c["arxiv"] else "no journal"])[1]
+        print(f"  {c['date']}  [{', '.join(c['feeds'])}]  {c['title'][:110]}  ({where})")
+
+    CACHE_DIR.mkdir(parents=True, exist_ok=True)
+    add_abstracts(list(candidates.values()))
+    out = CACHE_DIR / "collect_candidates.json"
+    out.write_text(json.dumps({"window": [str(start), str(today)],
+                               "candidates": list(candidates.values())}, ensure_ascii=False),
+                   encoding="utf-8")
+    print(f"\nsaved {len(candidates):,} candidates to {out}")
+    print("Dry run: the database was read, not written.")
+
+
+if __name__ == "__main__":
+    main()

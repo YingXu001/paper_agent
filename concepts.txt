@@ -1,0 +1,34 @@
+# Method concepts used to rank the methods list.
+# One term per line:  group | weight | term
+# A trailing * makes the term a stem (proteom* matches proteome, proteomics).
+# Anything else matches as a whole word or exact phrase.
+# Load into the graph with:  python scripts/load_concepts.py
+# The weight here is only used when a term is first created; after that the
+# weight stored in the graph is the one that counts.
+
+omics data       | 1.0 | proteom*
+omics data       | 1.0 | omics
+omics data       | 1.0 | single-cell
+omics data       | 1.0 | single cell
+omics data       | 1.0 | transcriptom*
+omics data       | 1.0 | protein
+omics data       | 1.0 | proteins
+foundational     | 1.0 | foundation model
+foundational     | 1.0 | foundation models
+foundational     | 1.0 | pretrain*
+foundational     | 1.0 | pre-train*
+foundational     | 1.0 | self-supervised
+foundational     | 1.0 | representation learning
+foundational     | 1.0 | language model
+foundational     | 1.0 | language models
+foundational     | 1.0 | generalist
+agents           | 0.5 | agent*
+agents           | 0.5 | co-scientist
+agents           | 0.5 | coscientist
+agents           | 0.5 | autonomous
+evaluation       | 0.5 | benchmark*
+biomedical scope | 0.5 | biomedical
+biomedical scope | 0.5 | biological
+biomedical scope | 0.5 | biology
+biomedical scope | 0.5 | multimodal
+biomedical scope | 0.5 | multi-modal
