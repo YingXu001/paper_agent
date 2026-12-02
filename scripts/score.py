@@ -70,8 +70,9 @@ CITE_REF_EACH = 0.1
 CITE_REF_MAX = 1.0
 TOP_K = 3
 TITLE_KEYWORD_MIN_LEN = 8
-FIELD_QUOTA = 20         # papers passed to the abstract-reading stage from each list
-METHODS_QUOTA = 10
+FIELD_QUOTA = 20         # default number of papers passed on from each list;
+METHODS_QUOTA = 10       # override per run with --field-quota / --methods-quota
+QUOTA = {"field": FIELD_QUOTA, "methods": METHODS_QUOTA}
 
 
 def term_regex(term):
@@ -160,11 +161,11 @@ def score(c, weight, keyword_labels, mine, refs, concepts):
 def pick_lists(rows, skip):
     """Return (field list, methods list, all arXiv rows by method score)."""
     eligible = [c for c in rows if c["id"] not in skip]
-    field = sorted(eligible, key=lambda c: -c["s"]["score"])[:FIELD_QUOTA]
+    field = sorted(eligible, key=lambda c: -c["s"]["score"])[:QUOTA["field"]]
     in_field = {c["id"] for c in field}
     arxiv_rows = sorted((c for c in eligible if c["arxiv"]),
                         key=lambda c: (-c["s"]["method"], -c["s"]["score"]))
-    methods = [c for c in arxiv_rows if c["id"] not in in_field][:METHODS_QUOTA]
+    methods = [c for c in arxiv_rows if c["id"] not in in_field][:QUOTA["methods"]]
     return field, methods, arxiv_rows
 
 
@@ -210,7 +211,10 @@ def main():
                     help="what-if: treat these papers as dismissed (not recorded)")
     ap.add_argument("--include-seen", action="store_true",
                     help="also rank papers already in the seen table")
+    ap.add_argument("--field-quota", type=int, default=FIELD_QUOTA)
+    ap.add_argument("--methods-quota", type=int, default=METHODS_QUOTA)
     args = ap.parse_args()
+    QUOTA.update(field=args.field_quota, methods=args.methods_quota)
     sys.stdout.reconfigure(encoding="utf-8")
     data = json.loads((CACHE_DIR / "collect_candidates.json").read_text(encoding="utf-8"))
     weight, keyword_labels, mine, refs, concepts = load_graph()

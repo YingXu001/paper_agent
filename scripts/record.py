@@ -10,6 +10,10 @@ cache/collect_scored.json (scores). For each shortlisted paper:
           These are Claude's verdicts, not the user's reactions; they never
           change any weight.
 
+When every paper in the current shortlist has a verdict, the run is marked
+successful in runs/last_success.json beside the database; collect.py starts the
+next window from there.
+
 A kept paper counts as 'summarised' when the summaries file for the window
 exists. Re-runnable: seen is keyed on paper_id, and a screening event is added
 only if that paper does not already have one.
@@ -23,6 +27,7 @@ from pathlib import Path
 DATA_DIR = Path(r"C:\Users\fiona\paper_agent_data")
 DB_PATH = DATA_DIR / "graph.db"
 CACHE_DIR = DATA_DIR / "cache"
+RUNS_DIR = DATA_DIR / "runs"
 SUMMARIES_DIR = Path(__file__).resolve().parent.parent / "summaries"
 
 
@@ -58,6 +63,23 @@ def main():
                 conn.execute("INSERT INTO events (paper_id, action, ts) VALUES (?, ?, ?)",
                              (v["id"], action, now))
                 new_events += 1
+
+    # A run counts as successful once every shortlisted paper has a verdict and is
+    # recorded. The next run's window starts from this run's end (see collect.py).
+    shortlist_path = CACHE_DIR / "shortlist.json"
+    shortlist = json.loads(shortlist_path.read_text(encoding="utf-8")) if shortlist_path.exists() else []
+    judged = {v["id"] for v in verdicts}
+    unjudged = [it["n"] for it in shortlist if it["id"] not in judged]
+    if shortlist and not unjudged:
+        RUNS_DIR.mkdir(parents=True, exist_ok=True)
+        (RUNS_DIR / "last_success.json").write_text(json.dumps({
+            "start": window[0], "end": window[1], "recorded_at": now,
+            "shortlisted": len(verdicts),
+            "kept": sum(1 for v in verdicts if v["verdict"] == "keep")}), encoding="utf-8")
+        print(f"run marked successful: the next window starts from {window[1]}")
+    else:
+        print("run NOT marked successful: "
+              + (f"shortlist papers without a verdict: {unjudged}" if shortlist else "no shortlist found"))
 
     print(f"window {window[0]} to {window[1]}: {len(verdicts)} shortlisted papers")
     print(f"seen: {new_seen} added, {changed} updated; events: {new_events} added")

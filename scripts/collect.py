@@ -8,8 +8,10 @@ Feeds (all from OpenAlex, limited to a publication-date window):
   top_topics    papers whose primary topic is one of the TOP_TOPICS highest-weighted topics
 
 Usage:
-  python scripts/collect.py              last 30 days
-  python scripts/collect.py --days 7
+  python scripts/collect.py --plan       start a run: fix the window (from the end of the last
+                                         successful run) and print the searches to run by hand
+  python scripts/collect.py              collect for the planned window
+  python scripts/collect.py --days 7     manual override: the last 7 days
 
 This is a dry run by design: it reads the database, never writes to it. The
 deduplicated candidates are saved to cache/collect_candidates.json for the
@@ -25,6 +27,18 @@ from datetime import date, timedelta
 
 import seed
 from seed import CACHE_DIR, DB_PATH, SKIP_TYPES, WORK_FIELDS, api_get, slim
+
+# The window of a run starts from the end of the last successful run (written by
+# record.py), so a missed or failed week is covered by the next run.
+LAST_SUCCESS_PATH = DB_PATH.parent / "runs" / "last_success.json"
+OVERLAP_DAYS = 3         # start this many days before the last run ended
+FIRST_RUN_DAYS = 10      # window when there is no successful run on record
+MAX_WINDOW_DAYS = 60     # never look back further than this in one run
+
+
+def read_json(path, default):
+    return json.loads(path.read_text(encoding="utf-8")) if path.exists() else default
+
 
 MIN_REF_CITES = 2        # a reference counts if this many of the owner's papers cite it
 AUTHOR_MIN_WEIGHT = 2.0
@@ -127,7 +141,11 @@ def batches(prefix, ids):
 
 def main():
     ap = argparse.ArgumentParser(description=__doc__.split("\n")[0])
-    ap.add_argument("--days", type=int, default=30, help="publication-date window (default 30)")
+    ap.add_argument("--plan", action="store_true",
+                    help="start a run: fix its window from the last successful run and print "
+                         "the arXiv and PubMed searches to run by hand")
+    ap.add_argument("--days", type=int,
+                    help="manual override: use a window of the last N days instead of the planned one")
     ap.add_argument("--abstracts-only", action="store_true",
                     help="only add missing abstracts to the saved candidate list")
     args = ap.parse_args()
@@ -140,9 +158,46 @@ def main():
         path.write_text(json.dumps(data, ensure_ascii=False), encoding="utf-8")
         return
 
-    today = date.today()
-    start = today - timedelta(days=args.days)
+    plan_path = CACHE_DIR / "run_window.json"
+    if args.plan or args.days:
+        today = date.today()
+        if args.days:
+            start, basis = today - timedelta(days=args.days), f"manual: last {args.days} days"
+        else:
+            last = read_json(LAST_SUCCESS_PATH, None)
+            if last:
+                start = date.fromisoformat(last["end"]) - timedelta(days=OVERLAP_DAYS)
+                basis = (f"last successful run ended {last['end']}; "
+                         f"starting {OVERLAP_DAYS} days earlier to catch late-indexed papers")
+            else:
+                start, basis = today - timedelta(days=FIRST_RUN_DAYS), \
+                    f"no successful run on record: last {FIRST_RUN_DAYS} days"
+            if (today - start).days > MAX_WINDOW_DAYS:
+                start = today - timedelta(days=MAX_WINDOW_DAYS)
+                basis += f"; capped at {MAX_WINDOW_DAYS} days"
+        CACHE_DIR.mkdir(parents=True, exist_ok=True)
+        plan_path.write_text(json.dumps({"start": str(start), "end": str(today), "basis": basis}),
+                             encoding="utf-8")
+    else:
+        plan = read_json(plan_path, None) or sys.exit(
+            "no planned window: run 'python scripts/collect.py --plan' first (or pass --days N)")
+        start, today, basis = (date.fromisoformat(plan["start"]), date.fromisoformat(plan["end"]),
+                               plan["basis"])
     window = f"from_publication_date:{start},to_publication_date:{today}"
+    if args.plan:
+        print(f"window: {start} to {today} ({(today - start).days} days; {basis})\n")
+        print("arXiv searches (arxiv MCP, date_from/date_to as above, one call at a time):")
+        for name, q in ARXIV_QUERIES.items():
+            print(f"  {name}: {q}")
+        print(f"save to {CACHE_DIR / 'collect_arxiv_search.json'} as")
+        print('  {"window": ["%s", "%s"], "papers": [{"id": "2611.41881", "title": "...", '
+              '"categories": ["stat.ME"], "published": "YYYY-MM-DD", "queries": ["Q1"]}]}' % (start, today))
+        print("\nPubMed searches (pubmed MCP, entry date in the window above, PMIDs only):")
+        for name, q in PUBMED_QUERIES.items():
+            print(f"  {name}: {q}")
+        print(f"save to {CACHE_DIR / 'collect_pubmed_search.json'} as")
+        print('  {"window": ["%s", "%s"], "pmids": ["43052654", "..."]}' % (start, today))
+        return
     g = read_graph()
     feeds = {
         "cites_mine": batches("cites", g["tier_a"]),
@@ -151,15 +206,23 @@ def main():
         "top_authors": batches("author.id", g["top_authors"]),
         "top_topics": batches("primary_topic.id", [t[0] for t in g["top_topics"]]),
     }
-    print(f"window: {start} to {today} ({args.days} days)")
+    print(f"window: {start} to {today} ({(today - start).days} days; {basis})")
     print(f"sources: {len(g['tier_a'])} of your papers, {len(g['refs'])} shared references, "
           f"{len(g['followed'])} followed authors, {len(g['top_authors'])} top authors, "
           f"{len(g['top_topics'])} top topics")
     for ext, label, weight in g["top_topics"]:
         print(f"   topic {weight:.3f}  {label}")
 
-    arxiv_hits = {p["id"]: p for p in read_cache("collect_arxiv_search.json", {}).get("papers", [])}
-    pmid_hits = read_cache("collect_pubmed_search.json", {}).get("pmids", [])
+    def search_cache(name):
+        """MCP search results, used only if they were collected for this window."""
+        data = read_cache(name, {})
+        if data and data.get("window") != [str(start), str(today)]:
+            print(f"ignoring {name}: it is for window {data.get('window')}, not this one")
+            return {}
+        return data
+
+    arxiv_hits = {p["id"]: p for p in search_cache("collect_arxiv_search.json").get("papers", [])}
+    pmid_hits = search_cache("collect_pubmed_search.json").get("pmids", [])
     arxiv_cats = read_cache("arxiv_cache.json", {})
     arxiv_cats.update({i: p["categories"] for i, p in arxiv_hits.items()})
 

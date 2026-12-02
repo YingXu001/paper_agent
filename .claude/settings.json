@@ -1,0 +1,36 @@
+{
+  "permissions": {
+    "allow": [
+      "PowerShell(python scripts/backup_db.py)",
+      "PowerShell(python scripts/collect.py *)",
+      "PowerShell(python scripts/score.py *)",
+      "PowerShell(python scripts/shortlist.py *)",
+      "PowerShell(python scripts/verdicts.py *)",
+      "PowerShell(python scripts/record.py)",
+      "Bash(python scripts/backup_db.py)",
+      "Bash(python scripts/collect.py *)",
+      "Bash(python scripts/score.py *)",
+      "Bash(python scripts/shortlist.py *)",
+      "Bash(python scripts/verdicts.py *)",
+      "Bash(python scripts/record.py)",
+      "mcp__pubmed",
+      "mcp__arxiv",
+      "Read(//c/Users/fiona/paper_agent_data/**)",
+      "Edit(//c/Users/fiona/paper_agent_data/cache/**)",
+      "Edit(//c/Users/fiona/paper_agent_data/runs/**)",
+      "Edit(summaries/**)"
+    ],
+    "deny": [
+      "PowerShell(python scripts/seed.py *)",
+      "PowerShell(python scripts/seed_authors.py *)",
+      "PowerShell(python scripts/load_concepts.py *)",
+      "PowerShell(git commit *)",
+      "PowerShell(git push *)",
+      "Bash(python scripts/seed.py *)",
+      "Bash(python scripts/seed_authors.py *)",
+      "Bash(python scripts/load_concepts.py *)",
+      "Bash(git commit *)",
+      "Bash(git push *)"
+    ]
+  }
+}
