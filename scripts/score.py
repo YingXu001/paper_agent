@@ -79,6 +79,8 @@ QUOTA = {"field": FIELD_QUOTA, "methods": METHODS_QUOTA}
 # Which candidates may enter the methods list; read from score_config.json in main().
 SCORE_CONFIG_PATH = F.CONFIG_PATH.parent / "score_config.json"
 METHODS_RULE = {"require_arxiv": True, "required_groups": [], "min_groups": 0}
+# Points for citing a paper the user liked, added to both scores; read from score_config.json.
+LIKED_CITE = {"each": 0.0, "max": 0.0}
 
 
 def term_regex(term):
@@ -132,7 +134,7 @@ def match_concepts(c, concepts):
     return best
 
 
-def score(c, weight, keyword_labels, mine, refs, concepts):
+def score(c, weight, keyword_labels, mine, refs, concepts, liked=frozenset()):
     parts = []
     if c["topics"]:
         parts.append(sum(weight.get(("topic", t[0]), 0.0) for t in c["topics"]) / len(c["topics"]))
@@ -154,12 +156,16 @@ def score(c, weight, keyword_labels, mine, refs, concepts):
     citation = min(CITE_MINE_MAX, float(n_mine)) + ref_part
     cats = [weight.get(("arxiv_category", "arxiv:" + x), 0.0) for x in c.get("arxiv_categories", [])]
     arxiv = sum(cats) / len(cats) if cats else 0.0
-    total = content + AUTHOR_COEF * author + citation + ARXIV_COEF * arxiv
+    # a paper citing one of the user's liked papers is a likely follow-up to it
+    n_liked = len(set(c["refs"]) & liked)
+    liked_part = min(LIKED_CITE["max"], LIKED_CITE["each"] * n_liked)
+    total = content + AUTHOR_COEF * author + citation + ARXIV_COEF * arxiv + liked_part
     matched = match_concepts(c, concepts)
     concept_pts = sum(m[0] for m in matched.values())
-    method = concept_pts + ARXIV_COEF * arxiv + AUTHOR_COEF * author + ref_part
+    method = concept_pts + ARXIV_COEF * arxiv + AUTHOR_COEF * author + ref_part + liked_part
     return {"score": total, "content": content, "author": author, "citation": citation,
             "arxiv": arxiv, "cites_mine": n_mine, "cites_refs": n_refs, "ref_part": ref_part,
+            "cites_liked": n_liked, "liked_part": liked_part,
             "method": method, "concepts": concept_pts,
             "matched": {g: {"weight": m[0], "term": m[1], "where": m[2]} for g, m in matched.items()}}
 
@@ -203,17 +209,21 @@ def show_field(rows, before=None):
         where = (c["journal"] or [None, "arXiv" if c["arxiv"] else c["type"]])[1]
         print(f"  #{i:<3}{s['score']:5.2f} = content {s['content']:.2f} + author {s['author']:.2f}x{AUTHOR_COEF}"
               f" + cite {s['citation']:.2f} ({s['cites_mine']} mine, {s['cites_refs']} refs)"
-              f" + arxiv {s['arxiv']:.2f}x{ARXIV_COEF}{moved(c, before, 'score')}")
-        print(f"         {c['date']}  {c['title'][:120]}  ({where})")
+              f" + arxiv {s['arxiv']:.2f}x{ARXIV_COEF}"
+              + (f" + liked {s['liked_part']:.1f} ({s['cites_liked']} cited)" if s["liked_part"] else "")
+              + moved(c, before, 'score'))
+        print(f"         {c['date']}  {c['title'][:120]}  ({where}) [{', '.join(c.get('feeds', []))}]")
 
 
 def show_method(c, rank=None, before=None):
     s = c["s"]
     head = f"  #{rank:<4}" if rank else "  "
     print(f"{head}{s['method']:5.2f} = concepts {s['concepts']:.1f} + arxiv {s['arxiv']:.2f}x{ARXIV_COEF}"
-          f" + author {s['author']:.2f}x{AUTHOR_COEF} + refs {s['ref_part']:.1f}{moved(c, before, 'method')}")
+          f" + author {s['author']:.2f}x{AUTHOR_COEF} + refs {s['ref_part']:.1f}"
+          + (f" + liked {s['liked_part']:.1f} ({s['cites_liked']} cited)" if s["liked_part"] else "")
+          + moved(c, before, 'method'))
     where = (c["journal"] or [None, "arXiv" if c["arxiv"] else c["type"]])[1]
-    print(f"         {c['date']}  {c['title'][:120]}  ({where}) [{', '.join(c['arxiv_categories'])}]")
+    print(f"         {c['date']}  {c['title'][:120]}  ({where}) [{', '.join(c.get('feeds', []))}]")
     for g, m in s["matched"].items():
         print(f"           {g}: +{m['weight']:.1f}  '{m['term']}' in {m['where']}")
     if not c.get("abstract"):
@@ -231,17 +241,18 @@ def main():
                     help="also rank papers already in the seen table")
     ap.add_argument("--field-quota", type=int, default=FIELD_QUOTA)
     ap.add_argument("--methods-quota", type=int, default=METHODS_QUOTA)
-    ap.add_argument("--proposed-methods", action="store_true",
-                    help="what-if: use the methods-list rule under review in score_config.json")
+    ap.add_argument("--proposed", "--proposed-methods", dest="proposed", action="store_true",
+                    help="what-if: apply the 'proposed' block of score_config.json; never saved")
     ap.add_argument("--no-save", action="store_true", help="do not save the ranking")
     args = ap.parse_args()
     QUOTA.update(field=args.field_quota, methods=args.methods_quota)
     score_cfg = F.load_json(SCORE_CONFIG_PATH, {})
-    if args.proposed_methods:
-        METHODS_RULE.update(score_cfg.get("methods_list_proposed") or sys.exit(
-            "score_config.json has no 'methods_list_proposed' rule to try"))
-    else:
-        METHODS_RULE.update(score_cfg.get("methods_list", {}))
+    METHODS_RULE.update(score_cfg.get("methods_list", {}))
+    LIKED_CITE.update(score_cfg.get("liked_citation", {}))
+    if args.proposed:
+        proposed = score_cfg.get("proposed") or sys.exit("score_config.json has no 'proposed' block to try")
+        METHODS_RULE.update(proposed.get("methods_list", {}))
+        LIKED_CITE.update(proposed.get("liked_citation", {}))
     sys.stdout.reconfigure(encoding="utf-8")
     data = json.loads((CACHE_DIR / "collect_candidates.json").read_text(encoding="utf-8"))
     weight, keyword_labels, mine, refs, concepts = load_graph()
@@ -269,8 +280,10 @@ def main():
     weight_fb, concepts_fb = with_feedback(weight, concepts, adj)
     keyword_labels_fb = keyword_labels  # title matching for unindexed papers keeps stored weights
 
+    liked = frozenset(pid for pid, action in reacted.items() if action == "like")
+
     def run(w, cs):
-        rows = [dict(c, s=score(c, w, keyword_labels_fb, mine, refs, cs)) for c in candidates]
+        rows = [dict(c, s=score(c, w, keyword_labels_fb, mine, refs, cs, liked)) for c in candidates]
         rows.sort(key=lambda c: -c["s"]["score"])
         return rows
 
@@ -314,7 +327,10 @@ def main():
         f", at least {METHODS_RULE['min_groups']} concept groups" if METHODS_RULE["min_groups"] else "") + (
         f", one of them {' or '.join(METHODS_RULE['required_groups'])}"
         if METHODS_RULE["required_groups"] else "")
-    print(f"\nmethods list ({'PROPOSED rule' if args.proposed_methods else 'rule in force'}: {rule}): "
+    print(f"liked-paper citation bonus ({'PROPOSED' if args.proposed else 'in force'}): "
+          f"{LIKED_CITE['each']} per liked paper cited, at most {LIKED_CITE['max']}; "
+          f"{sum(1 for c in rows if c['s']['cites_liked'])} candidates cite a liked paper")
+    print(f"\nmethods list ({'PROPOSED rule' if args.proposed else 'rule in force'}: {rule}): "
           f"top {len(methods)} of {len(arxiv_rows):,} eligible papers, using "
           f"{len(concepts)} concept terms in {n_groups} groups from the graph")
     for i, c in enumerate(methods, 1):
@@ -337,7 +353,7 @@ def main():
                 print(f"           rank {i} of {len(arxiv_rows)} arXiv papers; "
                       f"needs {last:.2f} to enter the top {METHODS_QUOTA}")
 
-    if extra or args.proposed_methods or args.no_save:
+    if extra or args.proposed or args.no_save:
         print("\nWhat-if run: the saved ranking was left as it was.")
         return
     picked = {c["id"]: "field" for c in field}

@@ -24,14 +24,29 @@ import sqlite3
 import sys
 from collections import Counter
 from datetime import date, timedelta
+from pathlib import Path
 
 import seed
-from seed import CACHE_DIR, DB_PATH, SKIP_TYPES, WORK_FIELDS, api_get, slim
+from seed import (CACHE_DIR, DB_PATH, LAB_HEAD, LAB_MEMBERS, SELF_AUTHOR, SKIP_TYPES, WORK_FIELDS,
+                  api_get, slim)
+
+import versions
+
+OWN_LAB = {SELF_AUTHOR, LAB_HEAD, *LAB_MEMBERS}
+# Supplementary-material records are separate OpenAlex works but not papers.
+COLLECT_SKIP_TYPES = SKIP_TYPES | {"supplementary-materials"}
+# The two feeds built from the user's liked papers are switched on by
+# "collect": {"liked_feeds": true} in score_config.json, or for one run by --liked-feeds.
+SCORE_CONFIG_PATH = Path(__file__).resolve().parent.parent / "score_config.json"
 
 # The window of a run starts from the end of the last successful run (written by
 # record.py), so a missed or failed week is covered by the next run.
 LAST_SUCCESS_PATH = DB_PATH.parent / "runs" / "last_success.json"
-OVERLAP_DAYS = 3         # start this many days before the last run ended
+# Start this many days before the last run ended. OpenAlex adds about 10% of papers
+# more than 3 days after their publication date, but under 1% more than 14 days
+# after (measured 2026-12-11 on two feeds). Filtering by OpenAlex's own indexing
+# date would be exact, but needs a paid OpenAlex plan.
+OVERLAP_DAYS = 14
 FIRST_RUN_DAYS = 10      # window when there is no successful run on record
 MAX_WINDOW_DAYS = 60     # never look back further than this in one run
 
@@ -61,6 +76,37 @@ PUBMED_QUERIES = {
 }
 
 
+SEARCH_TITLE_MIN = 0.80  # below this, a copied arXiv title and OpenAlex's title disagree
+
+
+def check_search_results(arxiv_hits, ax_works, pmid_hits, pm_works):
+    """Find hand-copied search results that need confirming (WEEKLY.md step 3).
+
+    arxiv_not_in_openalex  IDs OpenAlex does not know yet: these enter the run with
+                           only the copied title, so a mistyped or invented ID would
+                           go unnoticed
+    arxiv_title_mismatch   IDs OpenAlex knows under a different title: usually a
+                           mistyped ID that points at another real paper
+    pmids_not_in_openalex  PMIDs OpenAlex does not know; these are simply left out
+    """
+    from difflib import SequenceMatcher
+    oa = {w["arxiv"]: w for w in ax_works if not w["id"].startswith("arxiv:")}
+    not_in, mismatch = [], []
+    for i, p in arxiv_hits.items():
+        w = oa.get(i)
+        if w is None:
+            not_in.append({"arxiv": i, "copied_title": p["title"]})
+            continue
+        a, b = versions.normalize(p["title"]), versions.normalize(w["title"])
+        ratio = SequenceMatcher(None, a, b).ratio()
+        if ratio < SEARCH_TITLE_MIN:
+            mismatch.append({"arxiv": i, "copied_title": p["title"], "openalex_title": w["title"],
+                             "similarity": round(ratio, 2)})
+    found_pm = {w["pmid"] for w in pm_works}
+    return {"arxiv_not_in_openalex": not_in, "arxiv_title_mismatch": mismatch,
+            "pmids_not_in_openalex": [p for p in pmid_hits if p not in found_pm]}
+
+
 def read_graph():
     conn = sqlite3.connect(f"file:{DB_PATH.as_posix()}?mode=ro", uri=True)
     q = lambda sql, *a: conn.execute(sql, a).fetchall()
@@ -80,8 +126,19 @@ def read_graph():
                        | {r[0] for r in q("SELECT paper_id FROM seen")},
         "known_alt": {(r[0], r[1]) for r in q(
             "SELECT scheme, value FROM node_ids WHERE scheme IN ('doi', 'pmid', 'arxiv')")},
+        "liked": sorted({r[0] for r in q("SELECT paper_id FROM events WHERE action = 'like'")
+                         if r[0].startswith("W")}),
     }
     conn.close()
+    # first and last authors of the liked papers, from the snapshots feedback.py saved
+    snapshots = read_json(DB_PATH.parent / "feedback_papers.json", {})
+    skip = OWN_LAB | set(g["followed"])
+    authors = set()
+    for pid in g["liked"]:
+        a = (snapshots.get(pid) or {}).get("authors") or []
+        if a:
+            authors |= {a[0][0]} | ({a[-1][0]} if len(a) < 100 else set())
+    g["liked_authors"] = sorted(authors - skip)
     return g
 
 
@@ -147,6 +204,8 @@ def main():
                          "the arXiv and PubMed searches to run by hand")
     ap.add_argument("--days", type=int,
                     help="manual override: use a window of the last N days instead of the planned one")
+    ap.add_argument("--liked-feeds", action="store_true",
+                    help="also collect papers citing liked papers and by their first/last authors")
     ap.add_argument("--abstracts-only", action="store_true",
                     help="only add missing abstracts to the saved candidate list")
     args = ap.parse_args()
@@ -207,6 +266,12 @@ def main():
         "top_authors": batches("author.id", g["top_authors"]),
         "top_topics": batches("primary_topic.id", [t[0] for t in g["top_topics"]]),
     }
+    liked_on = args.liked_feeds or read_json(SCORE_CONFIG_PATH, {}).get("collect", {}).get("liked_feeds")
+    if liked_on:
+        feeds["cites_liked"] = batches("cites", g["liked"])
+        feeds["liked_authors"] = batches("author.id", g["liked_authors"])
+        print(f"liked-paper feeds on: {len(g['liked'])} liked papers, "
+              f"{len(g['liked_authors'])} of their first/last authors")
     print(f"window: {start} to {today} ({(today - start).days} days; {basis})")
     print(f"sources: {len(g['tier_a'])} of your papers, {len(g['refs'])} shared references, "
           f"{len(g['followed'])} followed authors, {len(g['top_authors'])} top authors, "
@@ -243,12 +308,22 @@ def main():
     fetched["pubmed_search"] = (len(pmid_hits), pm_works)
     print(f"arXiv search: {len(arxiv_hits)} papers, {len(found & set(arxiv_hits))} already in OpenAlex; "
           f"PubMed search: {len(pmid_hits)} papers, {len(pm_works)} found in OpenAlex")
+    check = check_search_results(arxiv_hits, ax_works, pmid_hits, pm_works)
+    (CACHE_DIR / "collect_search_check.json").write_text(
+        json.dumps(dict(check, window=[str(start), str(today)]), ensure_ascii=False, indent=1),
+        encoding="utf-8")
+    to_check = len(check["arxiv_not_in_openalex"]) + len(check["arxiv_title_mismatch"])
+    print(f"search results to confirm through the arxiv MCP: {to_check} "
+          f"({len(check['arxiv_not_in_openalex'])} not in OpenAlex, "
+          f"{len(check['arxiv_title_mismatch'])} with a different title in OpenAlex); "
+          f"PMIDs not in OpenAlex: {len(check['pmids_not_in_openalex'])}  "
+          f"-> cache/collect_search_check.json")
 
     candidates, rows = {}, []
     for name, (total, works) in fetched.items():
         kept = 0
         for w in works:
-            if w["type"] in SKIP_TYPES or w["id"] in g["known_works"]:
+            if w["type"] in COLLECT_SKIP_TYPES or w["id"] in g["known_works"]:
                 continue
             if any((s, w[s]) in g["known_alt"] for s in ("doi", "pmid", "arxiv") if w[s]):
                 continue
@@ -257,6 +332,28 @@ def main():
             c["feeds"].append(name)
             c["arxiv_categories"] = arxiv_cats.get(w["arxiv"], []) if w["arxiv"] else []
         rows.append((name, total, len(works), kept))
+
+    # Other versions of the same paper (confirmed by the user 2026-12-11): drop
+    # candidates that are a version of a known paper (seed, already shown, liked),
+    # and merge duplicate records within this batch.
+    conn = sqlite3.connect(f"file:{DB_PATH.as_posix()}?mode=ro", uri=True)
+    known = versions.load_known(conn)
+    conn.close()
+    same, dupes = versions.find_versions(list(candidates.values()), known)
+    removed = []
+    for c, kid, ratio, shared in same:
+        candidates.pop(c["id"], None)
+        removed.append({"id": c["id"], "title": c["title"], "reason": f"version of known paper {kid} "
+                        f"({known[kid]['why']})", "title_ratio": round(ratio, 2)})
+    for keep, drop, ratio, shared in dupes:
+        kept_c = candidates.get(keep["id"])
+        if kept_c is not None and drop["id"] in candidates:
+            kept_c["feeds"] = sorted(set(kept_c["feeds"]) | set(candidates.pop(drop["id"])["feeds"]))
+            removed.append({"id": drop["id"], "title": drop["title"],
+                            "reason": f"duplicate record of {keep['id']}", "title_ratio": round(ratio, 2)})
+    print(f"versions of known papers removed: {len(same)}; duplicate records merged: {len(dupes)}")
+    for r in removed:
+        print(f"   - {r['title'][:100]}  ({r['reason']})")
 
     print(f"\n{'feed':14} {'matching':>9} {'fetched':>8} {'new':>6} {'only here':>10}")
     for name, total, n_fetched, kept in rows:
@@ -287,6 +384,9 @@ def main():
     out.write_text(json.dumps({"window": [str(start), str(today)],
                                "candidates": list(candidates.values())}, ensure_ascii=False),
                    encoding="utf-8")
+    (CACHE_DIR / "collect_versions_removed.json").write_text(
+        json.dumps({"window": [str(start), str(today)], "removed": removed}, ensure_ascii=False, indent=1),
+        encoding="utf-8")
     print(f"\nsaved {len(candidates):,} candidates to {out}")
     print("Dry run: the database was read, not written.")
 

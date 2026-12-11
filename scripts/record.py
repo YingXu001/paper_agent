@@ -64,6 +64,16 @@ def main():
                              (v["id"], action, now))
                 new_events += 1
 
+    # Keep a record of what this batch showed, for scripts/metrics.py.
+    cands_path = CACHE_DIR / "collect_candidates.json"
+    n_cands = len(json.loads(cands_path.read_text(encoding="utf-8"))["candidates"]) if cands_path.exists() else None
+    batch_dir = RUNS_DIR / "batches"
+    batch_dir.mkdir(parents=True, exist_ok=True)
+    (batch_dir / f"{window[0]}_to_{window[1]}.json").write_text(json.dumps({
+        "window": window, "recorded_at": now, "candidates": n_cands,
+        "papers": [{"id": v["id"], "list": v["list"], "verdict": v["verdict"], "title": v["title"]}
+                   for v in verdicts]}, ensure_ascii=False, indent=1), encoding="utf-8")
+
     # A run counts as successful once every shortlisted paper has a verdict and is
     # recorded. The next run's window starts from this run's end (see collect.py).
     shortlist_path = CACHE_DIR / "shortlist.json"

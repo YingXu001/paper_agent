@@ -9,20 +9,63 @@ apply to everything here.
 
 | Setting | Value |
 |---|---|
-| Window | from 3 days before the end of the last successful run, up to today (set by `collect.py --plan`) |
-| Field list | top 8 (`--field-quota 8`) |
-| Methods list | top 4 (`--methods-quota 4`) |
+| Window | from 14 days before the end of the last successful run, up to today (set by `collect.py --plan`) |
+| Field list | top 5 (`--field-quota 5`) |
+| Methods list | top 7 (`--methods-quota 7`) |
 | Database | `C:\Users\fiona\paper_agent_data\graph.db` |
 | Cache | `C:\Users\fiona\paper_agent_data\cache\` |
 | Summaries | `summaries/<start>_to_<end>.md` in this project |
 | Run reports | `C:\Users\fiona\paper_agent_data\runs\<date>.md` |
 
+### When it runs
+
+The scheduled task `weekly-paper-run` fires on Monday and Tuesday at 08:00 and
+12:00. The first slot of the week does the run; the later slots are retries.
+Each slot first reads `runs/last_success.json`: if a run has already succeeded
+since the most recent Monday 00:00 (local time), it stops at once and writes
+nothing. A slot that fails (for example an MCP server not connecting) leaves
+the file unchanged, so the next slot tries again. A separate read-only task,
+`paper-feedback-reminder`, runs on Sunday at 20:00 to remind the user to report
+papers they have read.
+
+### Rebuilding the seed graph (not part of the weekly run)
+
+The seed graph (the owner's papers, their references, and the followed authors'
+papers since 2023) was built once and does not update itself. Rebuild it about
+every three months, and soon after the owner publishes a new paper. The Sunday
+reminder says when the last rebuild (`runs/last_seed.json`) is over 90 days old.
+A weekly run must never do this.
+
+`seed.py` is on the deny list for Claude, so the user runs the commands that use
+it; Claude fills the gaps and checks the result.
+
+1. `python scripts/backup_db.py`
+2. User: `python scripts/seed.py --refresh` (dry run; re-downloads from OpenAlex
+   and lists the papers still missing MeSH terms or arXiv categories).
+3. Claude: fill those gaps through the pubmed and arxiv MCP servers into
+   `cache/mesh_cache.json` and `cache/arxiv_cache.json`, as listed in
+   `cache/mesh_missing_pmids.json` and `cache/arxiv_missing_ids.json`.
+4. User: `python scripts/seed.py` again (dry run, uses the cache) to confirm
+   nothing is missing and to look at the top lists it prints.
+5. User: `python scripts/seed.py --write --rule optimized`
+6. Claude: check node counts, that the owner and followed authors kept their
+   weights (0 and 3), that excluded authors are absent, and that
+   `runs/last_seed.json` was written.
+
+The weighting rule does not change; only the data does. Concepts, feedback and
+`seen` are not touched. Nodes from the old seed that are no longer in the new
+one stay in the graph with their old weights. If a new paper of the owner's is
+filed in OpenAlex under someone else's profile, add its DOI to `SELF_EXTRA` in
+`seed.py` first (author identities are confirmed by the user, per CLAUDE.md).
+
 ### How the window is set
 
 `collect.py --plan` reads `runs/last_success.json`, which `record.py` writes at
 the end of a run in which every shortlisted paper got a verdict. The window
-starts 3 days before that run's end date (papers are often indexed late) and
-ends today. A run that failed or was skipped leaves the file unchanged, so the
+starts 14 days before that run's end date and ends today. The overlap is there
+because OpenAlex adds about 10% of papers more than 3 days after their
+publication date, but under 1% more than 14 days after; papers already shown
+are skipped through `seen`, so the overlap causes no repeats. A run that failed or was skipped leaves the file unchanged, so the
 next run covers the gap. With no successful run on record the window is the
 last 10 days, and it never reaches back more than 60 days. The planned window
 is saved to `cache/run_window.json` and every later step of the run uses it.
@@ -31,7 +74,9 @@ is saved to `cache/run_window.json` and every later step of the run uses it.
 
 A weekly run may read the database, write to `seen` and `events` through
 `record.py`, write cache files, write one new summaries file, and write its
-run report to `C:\Users\fiona\paper_agent_data\runs\<date>.md`. It must not:
+run report to `C:\Users\fiona\paper_agent_data\runs\<date>.md`, plus the run
+records that `record.py` and `metrics.py --csv` keep in the same folder
+(`last_success.json`, `batches\`, `metrics.csv`). It must not:
 
 - change any weight, `concepts.txt`, `feedback_config.json`, or any script;
 - record `like`, `dismiss` or `read` reactions (only the user reacts);
@@ -79,7 +124,28 @@ titles and categories from the tool output; never fill anything in from memory.
 
     python scripts/collect.py
 
-It uses the window planned in step 2 and takes a few minutes. It prints how many candidates each feed gave and how many
+It uses the window planned in step 2 and takes a few minutes. It also drops
+candidates that are another version of a paper already known (seed, already
+shown, or liked; for example the published version of a preprint), merges
+duplicate records within the batch, and lists what it removed (see
+`scripts/versions.py`; the list is saved to `cache/collect_versions_removed.json`).
+Give the number removed in the report.
+
+**Confirm the copied search results.** `collect.py` compares the arXiv results
+you saved in step 2 with OpenAlex and lists the ones that need confirming in
+`cache/collect_search_check.json`:
+
+- `arxiv_not_in_openalex`: IDs OpenAlex does not know yet;
+- `arxiv_title_mismatch`: IDs OpenAlex knows under a different title, usually a
+  mistyped ID that points at another paper.
+
+For each listed ID, call arxiv MCP `get_abstract` (one call at a time). If the ID
+does not exist, or arXiv's title is not the title you copied, the copy is wrong:
+remove that entry from `cache/collect_arxiv_search.json` (if an arXiv title
+search finds the intended paper, add it back with the correct ID and title).
+If anything was changed, run `python scripts/collect.py` again. Give the number
+confirmed and the number corrected in the report. PMIDs that OpenAlex does not
+know are simply left out and need no action. It prints how many candidates each feed gave and how many
 arXiv candidates have an abstract. If some are missing, their arXiv IDs are in
 `cache/collect_arxiv_abstracts_missing.json`: fetch those abstracts with the
 arxiv MCP, add them to `cache/collect_arxiv_abstracts.json` (`{arxiv_id: text}`,
@@ -89,7 +155,7 @@ keeping what is already there), then run
 
 ### 4. Score
 
-    python scripts/score.py --field-quota 8 --methods-quota 4
+    python scripts/score.py --field-quota 5 --methods-quota 7
 
 This applies the user's recorded reactions automatically and leaves out papers
 already in `seen` and papers from the user's own lab.
@@ -207,6 +273,9 @@ the same report as the final message. It contains:
 - the kept papers with their summary numbers and one-line reasons;
 - the path of the summaries file;
 - whether `record.py` marked the run successful;
+- the table printed by `python scripts/metrics.py --csv` (run it after
+  `record.py`), which shows for each batch how many papers were collected,
+  shortlisted, kept, and later liked or dismissed by the user;
 - anything that failed or was skipped, and for a run that stopped early, at
   which step and why;
 - a reminder that the user can react with

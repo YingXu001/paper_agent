@@ -69,6 +69,10 @@ MCP servers (MeSH terms missing from OpenAlex, and arXiv categories); its dry
 run lists what is missing. All scripts are re-runnable and do not create
 duplicate nodes.
 
+The seed graph does not update itself. Rebuild it about every three months, or
+after a new paper of the owner's appears; the steps are in
+[WEEKLY.md](WEEKLY.md), under "Rebuilding the seed graph".
+
 ## A weekly run
 
 The full procedure, with its limits and the summary template, is in
@@ -79,7 +83,7 @@ python scripts/backup_db.py
 python scripts/collect.py --plan      # fix the window, print the arXiv/PubMed searches
 #   ... run those searches through the MCP servers and save the results ...
 python scripts/collect.py
-python scripts/score.py --field-quota 8 --methods-quota 4
+python scripts/score.py --field-quota 5 --methods-quota 7
 python scripts/shortlist.py           # abstracts to screen
 python scripts/verdicts.py set <n> keep|skip "<reason>"
 python scripts/shortlist.py --kept    # papers to read in full
@@ -87,7 +91,7 @@ python scripts/shortlist.py --kept    # papers to read in full
 python scripts/record.py
 ```
 
-The window of a run starts three days before the end of the last successful
+The window of a run starts 14 days before the end of the last successful
 run, so a missed week is covered by the next one.
 
 ### Reacting to a batch

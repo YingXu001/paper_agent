@@ -610,6 +610,14 @@ def main():
     if args.write:
         weights, used = compute_weights(papers, share, args.rule)
         write_db(papers, used, weights)
+        # when the seed was last rebuilt, for the Sunday reminder (see WEEKLY.md)
+        runs = DATA_DIR / "runs"
+        runs.mkdir(parents=True, exist_ok=True)
+        (runs / "last_seed.json").write_text(json.dumps({
+            "written_at": datetime.now(timezone.utc).isoformat(timespec="seconds"),
+            "openalex_fetched": seed["fetched"], "rule": args.rule,
+            "papers": dict(Counter(p["tier"] for p in papers.values())),
+            "missing_mesh": len(need_mesh), "missing_arxiv_categories": len(need_arxiv)}), encoding="utf-8")
     else:
         for rule in ("literal", "optimized"):
             weights, used = compute_weights(papers, share, rule)

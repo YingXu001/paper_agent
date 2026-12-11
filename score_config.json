@@ -1,8 +1,10 @@
 {
-  "_about": "Which candidates may enter the methods list. 'methods_list' is the rule in force (confirmed by the user on 2026-12-11; before that the list took arXiv papers only). To try a different rule without changing this one, add a 'methods_list_proposed' block and run score.py --proposed-methods.",
+  "_about": "Scoring and collection settings in force. 'methods_list' says which candidates may enter the methods list (confirmed by the user on 2026-12-11; before that the list took arXiv papers only). 'liked_citation' gives points to a paper for each paper the user liked that it cites, added to both scores (confirmed 2026-12-11). 'collect.liked_feeds' turns on the two feeds built from liked papers: papers citing them, and new papers by their first and last authors (confirmed 2026-12-11). To try a change without making it, add a 'proposed' block with the keys to override and run score.py --proposed; that ranking is never saved.",
   "methods_list": {
     "require_arxiv": false,
     "required_groups": ["foundational", "agents"],
     "min_groups": 2
-  }
+  },
+  "liked_citation": {"each": 1.0, "max": 2.0},
+  "collect": {"liked_feeds": true}
 }
