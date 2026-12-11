@@ -17,8 +17,11 @@ Papers already in the seen table are left out of the two lists.
 
 Two lists come out (confirmed by the user on 2026-12-01):
   field list    all candidates ranked by the field score; top FIELD_QUOTA
-  methods list  candidates with an arXiv ID that are not in the field quota,
-                ranked by the method score; top METHODS_QUOTA
+  methods list  candidates allowed by the methods-list rule in score_config.json
+                that are not in the field quota, ranked by the method score;
+                top METHODS_QUOTA. Rule in force since 2026-12-11: any source,
+                at least 2 concept groups, one of them foundational or agents
+                (until then: arXiv papers only)
 
 Field score (confirmed 2026-12-01):
 
@@ -73,6 +76,9 @@ TITLE_KEYWORD_MIN_LEN = 8
 FIELD_QUOTA = 20         # default number of papers passed on from each list;
 METHODS_QUOTA = 10       # override per run with --field-quota / --methods-quota
 QUOTA = {"field": FIELD_QUOTA, "methods": METHODS_QUOTA}
+# Which candidates may enter the methods list; read from score_config.json in main().
+SCORE_CONFIG_PATH = F.CONFIG_PATH.parent / "score_config.json"
+METHODS_RULE = {"require_arxiv": True, "required_groups": [], "min_groups": 0}
 
 
 def term_regex(term):
@@ -158,12 +164,23 @@ def score(c, weight, keyword_labels, mine, refs, concepts):
             "matched": {g: {"weight": m[0], "term": m[1], "where": m[2]} for g, m in matched.items()}}
 
 
+def methods_eligible(c):
+    """May this candidate enter the methods list under the rule in METHODS_RULE?"""
+    groups = set(c["s"]["matched"])
+    if METHODS_RULE["require_arxiv"] and not c["arxiv"]:
+        return False
+    if len(groups) < METHODS_RULE["min_groups"]:
+        return False
+    required = set(METHODS_RULE["required_groups"])
+    return not required or bool(groups & required)
+
+
 def pick_lists(rows, skip):
-    """Return (field list, methods list, all arXiv rows by method score)."""
+    """Return (field list, methods list, every methods-eligible row by method score)."""
     eligible = [c for c in rows if c["id"] not in skip]
     field = sorted(eligible, key=lambda c: -c["s"]["score"])[:QUOTA["field"]]
     in_field = {c["id"] for c in field}
-    arxiv_rows = sorted((c for c in eligible if c["arxiv"]),
+    arxiv_rows = sorted((c for c in eligible if methods_eligible(c)),
                         key=lambda c: (-c["s"]["method"], -c["s"]["score"]))
     methods = [c for c in arxiv_rows if c["id"] not in in_field][:QUOTA["methods"]]
     return field, methods, arxiv_rows
@@ -195,7 +212,8 @@ def show_method(c, rank=None, before=None):
     head = f"  #{rank:<4}" if rank else "  "
     print(f"{head}{s['method']:5.2f} = concepts {s['concepts']:.1f} + arxiv {s['arxiv']:.2f}x{ARXIV_COEF}"
           f" + author {s['author']:.2f}x{AUTHOR_COEF} + refs {s['ref_part']:.1f}{moved(c, before, 'method')}")
-    print(f"         {c['date']}  {c['title'][:120]}  [{', '.join(c['arxiv_categories'])}]")
+    where = (c["journal"] or [None, "arXiv" if c["arxiv"] else c["type"]])[1]
+    print(f"         {c['date']}  {c['title'][:120]}  ({where}) [{', '.join(c['arxiv_categories'])}]")
     for g, m in s["matched"].items():
         print(f"           {g}: +{m['weight']:.1f}  '{m['term']}' in {m['where']}")
     if not c.get("abstract"):
@@ -213,8 +231,17 @@ def main():
                     help="also rank papers already in the seen table")
     ap.add_argument("--field-quota", type=int, default=FIELD_QUOTA)
     ap.add_argument("--methods-quota", type=int, default=METHODS_QUOTA)
+    ap.add_argument("--proposed-methods", action="store_true",
+                    help="what-if: use the methods-list rule under review in score_config.json")
+    ap.add_argument("--no-save", action="store_true", help="do not save the ranking")
     args = ap.parse_args()
     QUOTA.update(field=args.field_quota, methods=args.methods_quota)
+    score_cfg = F.load_json(SCORE_CONFIG_PATH, {})
+    if args.proposed_methods:
+        METHODS_RULE.update(score_cfg.get("methods_list_proposed") or sys.exit(
+            "score_config.json has no 'methods_list_proposed' rule to try"))
+    else:
+        METHODS_RULE.update(score_cfg.get("methods_list", {}))
     sys.stdout.reconfigure(encoding="utf-8")
     data = json.loads((CACHE_DIR / "collect_candidates.json").read_text(encoding="utf-8"))
     weight, keyword_labels, mine, refs, concepts = load_graph()
@@ -283,7 +310,12 @@ def main():
             print(f"  dropped out: {c['title'][:110]}")
 
     n_groups = len({c[0] for c in concepts})
-    print(f"\nmethods list: top {len(methods)} of {len(arxiv_rows):,} arXiv papers, using "
+    rule = ("arXiv papers only" if METHODS_RULE["require_arxiv"] else "any source") + (
+        f", at least {METHODS_RULE['min_groups']} concept groups" if METHODS_RULE["min_groups"] else "") + (
+        f", one of them {' or '.join(METHODS_RULE['required_groups'])}"
+        if METHODS_RULE["required_groups"] else "")
+    print(f"\nmethods list ({'PROPOSED rule' if args.proposed_methods else 'rule in force'}: {rule}): "
+          f"top {len(methods)} of {len(arxiv_rows):,} eligible papers, using "
           f"{len(concepts)} concept terms in {n_groups} groups from the graph")
     for i, c in enumerate(methods, 1):
         show_method(c, rank=i, before=before_methods)
@@ -305,7 +337,7 @@ def main():
                 print(f"           rank {i} of {len(arxiv_rows)} arXiv papers; "
                       f"needs {last:.2f} to enter the top {METHODS_QUOTA}")
 
-    if extra:
+    if extra or args.proposed_methods or args.no_save:
         print("\nWhat-if run: the saved ranking was left as it was.")
         return
     picked = {c["id"]: "field" for c in field}

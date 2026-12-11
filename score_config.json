@@ -1,0 +1,8 @@
+{
+  "_about": "Which candidates may enter the methods list. 'methods_list' is the rule in force (confirmed by the user on 2026-12-11; before that the list took arXiv papers only). To try a different rule without changing this one, add a 'methods_list_proposed' block and run score.py --proposed-methods.",
+  "methods_list": {
+    "require_arxiv": false,
+    "required_groups": ["foundational", "agents"],
+    "min_groups": 2
+  }
+}

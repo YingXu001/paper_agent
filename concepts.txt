@@ -5,14 +5,18 @@
 # Load into the graph with:  python scripts/load_concepts.py
 # The weight here is only used when a term is first created; after that the
 # weight stored in the graph is the one that counts.
+#
+# 2026-12-11 (plan B, confirmed by the user): removed protein, proteins and
+# agent* (too broad; agent* also matched "therapeutic agent"); added AI-agent,
+# world-model and discovery terms. Load with --prune to delete the removed terms.
 
 omics data       | 1.0 | proteom*
 omics data       | 1.0 | omics
 omics data       | 1.0 | single-cell
 omics data       | 1.0 | single cell
 omics data       | 1.0 | transcriptom*
-omics data       | 1.0 | protein
-omics data       | 1.0 | proteins
+omics data       | 1.0 | plasma protein*
+omics data       | 1.0 | protein biomarker*
 foundational     | 1.0 | foundation model
 foundational     | 1.0 | foundation models
 foundational     | 1.0 | pretrain*
@@ -22,13 +26,29 @@ foundational     | 1.0 | representation learning
 foundational     | 1.0 | language model
 foundational     | 1.0 | language models
 foundational     | 1.0 | generalist
-agents           | 0.5 | agent*
+foundational     | 1.0 | world model
+foundational     | 1.0 | world models
+foundational     | 1.0 | generative model*
+foundational     | 1.0 | in-context learning
+foundational     | 1.0 | zero-shot
+agents           | 0.5 | agentic
+agents           | 0.5 | ai agent*
+agents           | 0.5 | llm agent*
+agents           | 0.5 | language agent*
+agents           | 0.5 | autonomous agent*
+agents           | 0.5 | multi-agent
+agents           | 0.5 | ai scientist*
 agents           | 0.5 | co-scientist
 agents           | 0.5 | coscientist
 agents           | 0.5 | autonomous
+discovery        | 0.5 | scientific discovery
+discovery        | 0.5 | hypothesis generation
+discovery        | 0.5 | drug repurposing
+discovery        | 0.5 | target discovery
 evaluation       | 0.5 | benchmark*
 biomedical scope | 0.5 | biomedical
 biomedical scope | 0.5 | biological
 biomedical scope | 0.5 | biology
 biomedical scope | 0.5 | multimodal
 biomedical scope | 0.5 | multi-modal
+biomedical scope | 0.5 | health

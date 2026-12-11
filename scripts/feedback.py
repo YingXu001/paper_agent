@@ -9,7 +9,9 @@ Usage:
   python scripts/feedback.py --dry-run like 1 17  show the effect without recording anything
 
 A paper can be given as its number in the current summaries file, an OpenAlex
-ID (W...), a DOI, an arXiv ID or a PMID.
+ID (W...), a DOI, an arXiv ID or a PMID. A paper you read elsewhere, which is
+not in the candidate list, can be given by OpenAlex ID or DOI; its details are
+then fetched from OpenAlex.
 
 Reactions go into the events table (action like / dismiss / read). A paper has
 at most one of like or dismiss: recording one replaces the other. Re-running a
@@ -30,6 +32,8 @@ the reaction is recorded.
 """
 import argparse
 import json
+import os
+import re
 import sqlite3
 import sys
 from collections import Counter
@@ -162,9 +166,37 @@ def resolve(refs, candidates):
         else:
             paper = index.get(r)
         if paper is None:
-            sys.exit(f"'{ref}' is not a paper in the current candidate list")
+            paper = fetch_outside_paper(r)
+        if paper is None:
+            sys.exit(f"'{ref}' is not in the current candidate list, and OpenAlex has no paper "
+                     "with that OpenAlex ID or DOI")
         out.append(paper)
     return out
+
+
+def fetch_outside_paper(ref):
+    """A paper the user read elsewhere, looked up in OpenAlex by OpenAlex ID or DOI."""
+    import seed  # imported here: only this path needs the OpenAlex key
+    if re.fullmatch(r"w\d+", ref):
+        flt = f"openalex:{ref.upper()}"
+    elif ref.startswith("10."):
+        flt = f"doi:{ref}"
+    else:
+        return None
+    seed.API_KEY = os.environ.get("OPENALEX_API_KEY") or sys.exit("OPENALEX_API_KEY is not set")
+    found = seed.api_get("/works", filter=flt,
+                         select=seed.WORK_FIELDS + ",abstract_inverted_index")["results"]
+    if not found:
+        return None
+    work = found[0]
+    paper = seed.slim(work)
+    index = work.get("abstract_inverted_index") or {}
+    words = sorted((pos, word) for word, positions in index.items() for pos in positions)
+    paper["abstract"] = " ".join(word for _, word in words)
+    known = load_json(CACHE_DIR / "arxiv_cache.json", {})
+    paper["arxiv_categories"] = known.get(paper["arxiv"], []) if paper["arxiv"] else []
+    paper["feeds"] = ["outside"]
+    return paper
 
 
 def show(conn, reacted, snapshots, weight, concepts, candidates, cfg, title):

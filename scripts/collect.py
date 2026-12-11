@@ -111,7 +111,8 @@ def add_abstracts(candidates):
     abstract for are filled from collect_arxiv_abstracts.json ({arxiv_id: text}),
     which is populated by hand through the arxiv MCP.
     """
-    wanted = [c for c in candidates if c["arxiv"] and not c.get("abstract")]
+    # every candidate gets an abstract where OpenAlex has one: concept matching reads it
+    wanted = [c for c in candidates if not c.get("abstract")]
     ids = [c["id"] for c in wanted if c["id"].startswith("W")]
     text = {}
     for w in seed.by_ids("/works", ids, "id,abstract_inverted_index"):

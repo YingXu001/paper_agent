@@ -98,6 +98,14 @@ already in `seen` and papers from the user's own lab.
 
     python scripts/shortlist.py
 
+If `shortlist.py` prints "NO ABSTRACT AVAILABLE" for a paper:
+
+1. if it has a PMID, read the abstract with pubmed MCP `pubmed_fetch_articles`;
+2. if it has an arXiv ID, read it with arxiv MCP `get_abstract`;
+3. otherwise skip it with the reason "no abstract available".
+
+Never judge a paper as a keep from its title alone.
+
 Read every abstract and give each paper a verdict:
 
     python scripts/verdicts.py set <number> keep "<one-line reason>"
@@ -108,11 +116,20 @@ Read every abstract and give each paper a verdict:
   platforms, classifiers or signatures in plasma or CSF. **Skip** single-analyte
   assay validation, pure mechanism or cell biology, tissue-only omics, and
   broad narrative reviews.
-- **Methods list — keep** if it is a foundational method, model or benchmark
-  the user could apply to wide protein tables (hundreds to thousands of
-  proteins, hundreds to tens of thousands of people). **Skip** pathology
-  imaging, protein sequence or structure design, and papers that only mention
-  proteins in passing.
+- **Methods list** (journal papers and preprints as well as arXiv) — **keep**
+  if it is a foundational AI method, model, agent system or benchmark the user
+  could use in biomedical research: models or benchmarks for wide protein or
+  omics tables (hundreds to thousands of proteins, hundreds to tens of
+  thousands of people), biomedical foundation models, and AI agents or
+  co-scientists for scientific and clinical discovery. The user has marked
+  papers of all three kinds as useful. **Skip** pathology imaging, protein
+  sequence or structure design, applications outside biomedicine, and papers
+  that only mention these ideas in passing.
+
+Judge each paper against these criteria on its own. Do not keep a paper because
+the batch is thin or because nothing else fits: keeping nothing is a valid
+result for a week. A borderline paper is a skip unless you can name the specific
+thing in it the user would use.
 
 Finish with `python scripts/verdicts.py list`; every paper must have a verdict.
 The list also shows each kept paper's summary number.
@@ -131,6 +148,12 @@ For each kept paper try, in order:
 
 If none gives full text, summarise from the abstract and say so. Do not try
 other routes.
+
+"Read in full" means the main text: introduction, methods, results, discussion
+and limitations. Appendices and supplementary material may be left out; say so
+in the **Read:** line (for example "full text, main text only"). If you could
+read only part of the main text, mark the paper "partial text" and say which
+sections you read.
 
 ### 7. Write the summaries
 
@@ -187,5 +210,7 @@ the same report as the final message. It contains:
 - anything that failed or was skipped, and for a run that stopped early, at
   which step and why;
 - a reminder that the user can react with
-  `python scripts/feedback.py like <numbers>` / `dismiss <numbers>`, and that
-  the numbers refer to this batch only until the next run.
+  `python scripts/feedback.py like <numbers>` / `dismiss <numbers>`, where the
+  numbers are the summary numbers from this run's summaries file (not the
+  shortlist numbers). They refer to this batch only until the next run; older
+  papers are given by DOI or OpenAlex ID.
