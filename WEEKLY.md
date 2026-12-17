@@ -28,6 +28,12 @@ the file unchanged, so the next slot tries again. A separate read-only task,
 `paper-feedback-reminder`, runs on Sunday at 20:00 to remind the user to report
 papers they have read.
 
+The monthly frontier report is not part of this run. The task
+`monthly-frontier-report` fires every Tuesday at 14:00, after this run's slots,
+and writes `output\frontiers\<YYYY-MM>_frontiers.md` once a month; on later
+Tuesdays it finds that month's report and stops. Its procedure is in
+[FRONTIERS.md](FRONTIERS.md).
+
 ### Rebuilding the seed graph (not part of the weekly run)
 
 The seed graph (the owner's papers, their references, and the followed authors'

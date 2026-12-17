@@ -106,6 +106,30 @@ python scripts/feedback.py --dry-run like 1     # preview the effect
 Papers are given by their number in the latest summaries file, or by DOI,
 OpenAlex ID, arXiv ID or PMID.
 
+## Monthly frontier report
+
+Once a month, Claude Code proposes 3–5 emerging research areas relevant to the
+owner's work, each with publication-count evidence, representative papers and
+concrete research questions. The rules are in [FRONTIERS.md](FRONTIERS.md).
+
+```
+python scripts/trends.py      # growth of keywords and topics; read-only on the database
+#   ... group qualifying terms into areas, find papers, write
+#       output\frontiers\<YYYY-MM>_frontiers.md (in the data folder) ...
+```
+
+`trends.py` builds a pool of about 200 OpenAlex keywords and topics (from liked
+papers, recent candidates and the seed graph) and compares counts over two
+half-years and the last four years. Growth is shown relative to the median term
+and to the owner's field topics, because OpenAlex tagging changes between years
+distort raw counts. A run uses about 700 of the 10,000 daily OpenAlex credits;
+counts are cached per day. It can only see directions that already have an
+OpenAlex keyword or topic.
+
+The scheduled task `monthly-frontier-report` runs it on the first Tuesday of
+each month and compares the new report with the previous one (new, continuing,
+cooling areas).
+
 ## Scripts
 
 | Script | What it does | Writes to the database |
@@ -120,6 +144,7 @@ OpenAlex ID, arXiv ID or PMID.
 | `verdicts.py` | Saves keep/skip verdicts for the shortlist | no |
 | `record.py` | Stores shortlisted papers and verdicts; marks the run successful | yes (`seen`, `events`) |
 | `feedback.py` | Records `like` / `dismiss` / `read` reactions | yes (`events`) |
+| `trends.py` | Growth of keywords and topics for the monthly frontier report | no |
 
 ## Scoring
 
