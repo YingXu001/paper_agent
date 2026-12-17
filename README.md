@@ -87,7 +87,7 @@ python scripts/score.py --field-quota 5 --methods-quota 7
 python scripts/shortlist.py           # abstracts to screen
 python scripts/verdicts.py set <n> keep|skip "<reason>"
 python scripts/shortlist.py --kept    # papers to read in full
-#   ... read and write summaries/<start>_to_<end>.md ...
+#   ... read and write output\summaries\<start>_to_<end>.md (in the data folder) ...
 python scripts/record.py
 ```
 
@@ -180,6 +180,8 @@ Everything generated lives in `C:\Users\fiona\paper_agent_data\`:
 | `backups\` | Dated database copies |
 | `cache\` | Downloaded OpenAlex data, search results, shortlists, verdicts |
 | `runs\` | One report per weekly run, and `last_success.json` |
+| `output\summaries\` | The weekly paper summaries (kept out of the repository from 2026-12-17) |
+| `output\frontiers\` | Monthly reports on emerging research areas |
 | `feedback_papers.json` | Terms of papers you have reacted to |
 
 Database files are never created inside the repository.

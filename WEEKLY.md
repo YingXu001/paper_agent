@@ -14,7 +14,7 @@ apply to everything here.
 | Methods list | top 7 (`--methods-quota 7`) |
 | Database | `C:\Users\fiona\paper_agent_data\graph.db` |
 | Cache | `C:\Users\fiona\paper_agent_data\cache\` |
-| Summaries | `summaries/<start>_to_<end>.md` in this project |
+| Summaries | `C:\Users\fiona\paper_agent_data\output\summaries\<start>_to_<end>.md` (outside the repository, so it is never pushed) |
 | Run reports | `C:\Users\fiona\paper_agent_data\runs\<date>.md` |
 
 ### When it runs
@@ -223,7 +223,7 @@ sections you read.
 
 ### 7. Write the summaries
 
-Write `summaries/<start>_to_<end>.md`, using the window dates printed by
+Write `C:\Users\fiona\paper_agent_data\output\summaries\<start>_to_<end>.md`, using the window dates printed by
 `collect.py`. Start with a short header (date generated, counts of candidates,
 shortlisted and kept, how many were read in full) and an index table
 (`# | List | Paper | Read`). Then one section per kept paper, field list first,

@@ -28,7 +28,7 @@ DATA_DIR = Path(r"C:\Users\fiona\paper_agent_data")
 DB_PATH = DATA_DIR / "graph.db"
 CACHE_DIR = DATA_DIR / "cache"
 RUNS_DIR = DATA_DIR / "runs"
-SUMMARIES_DIR = Path(__file__).resolve().parent.parent / "summaries"
+SUMMARIES_DIR = DATA_DIR / "output" / "summaries"  # outside the repository since 2026-12-17
 
 
 def main():

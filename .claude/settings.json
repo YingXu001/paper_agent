@@ -18,7 +18,7 @@
       "Read(//c/Users/fiona/paper_agent_data/**)",
       "Edit(//c/Users/fiona/paper_agent_data/cache/**)",
       "Edit(//c/Users/fiona/paper_agent_data/runs/**)",
-      "Edit(summaries/**)"
+      "Edit(//c/Users/fiona/paper_agent_data/output/**)"
     ],
     "deny": [
       "PowerShell(python scripts/seed.py *)",
